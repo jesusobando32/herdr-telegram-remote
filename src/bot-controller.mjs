@@ -94,7 +94,12 @@ export function createBotController({
   }
 
   async function sendVoiceSummary(chatId, text) {
-    if (!audio?.synthesizeVoice) return;
+    if (!audio?.synthesizeVoice || config.ttsEngine === "off") {
+      if (config.ttsEngine === "off") {
+        await telegram.sendMessage(chatId, "🔇 Las respuestas en voz están desactivadas (TTS_ENGINE=off).");
+      }
+      return;
+    }
     const tmpOgg = path.join(config.dataDir, "tts", `reply-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.ogg`);
     try {
       const res = await audio.synthesizeVoice({

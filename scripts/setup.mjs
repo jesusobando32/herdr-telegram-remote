@@ -2,7 +2,16 @@ import * as fs from "node:fs";
 import * as readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { formatDotEnv, loadConfig, parseDotEnv } from "../src/config.mjs";
+import { VOICE_PRESETS, WHISPER_MODELS, buildEnvFromAnswers } from "../src/setup-helpers.mjs";
 import { createTelegramClient } from "../src/telegram-api.mjs";
+
+function parseYesNo(raw, fallback) {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (!s) return fallback;
+  if (["s", "si", "sí", "y", "yes", "on", "1", "true"].includes(s)) return true;
+  if (["n", "no", "off", "0", "false"].includes(s)) return false;
+  return fallback;
+}
 
 async function main() {
   const config = loadConfig({ requireCredentials: false });
@@ -51,7 +60,12 @@ async function main() {
           if (uid) {
             allowedId = String(uid);
             console.log(`✅ Detectado tu usuario: ${uname} (ID: ${allowedId})`);
-            await tg.sendMessage(uid, `✅ Herdr Telegram Remote vinculado correctamente a tu usuario (${allowedId}). Usa /menu para empezar.`).catch(() => {});
+            await tg
+              .sendMessage(
+                uid,
+                `✅ Herdr Telegram Remote vinculado correctamente a tu usuario (${allowedId}). Usa /menu para empezar.`,
+              )
+              .catch(() => {});
             break;
           }
         }
@@ -62,27 +76,73 @@ async function main() {
       }
     }
 
-    const nextEnv = {
-      TELEGRAM_BOT_TOKEN: token,
-      TELEGRAM_ALLOWED_USER_ID: allowedId,
-      WHISPER_MODEL: existing.WHISPER_MODEL || "small",
-      WHISPER_LANGUAGE: existing.WHISPER_LANGUAGE || "es",
-      WHISPER_DEVICE: existing.WHISPER_DEVICE || "cpu",
-      WHISPER_COMPUTE_TYPE: existing.WHISPER_COMPUTE_TYPE || "int8",
-      TTS_ENGINE: existing.TTS_ENGINE || "edge",
-      TTS_VOICE: existing.TTS_VOICE || "es-ES-AlvaroNeural",
-      TTS_SAPI_VOICE: existing.TTS_SAPI_VOICE || "Microsoft Sabina Desktop",
-      BOT_POLL_TIMEOUT_SEC: existing.BOT_POLL_TIMEOUT_SEC || "25",
-      AGENT_WAIT_TIMEOUT_SEC: existing.AGENT_WAIT_TIMEOUT_SEC || "240",
-      ALERT_INTERVAL_MS: existing.ALERT_INTERVAL_MS || "5000",
-      AUTO_SEND_VOICE: existing.AUTO_SEND_VOICE || "false",
-      ALERTS_ENABLED: existing.ALERTS_ENABLED || "true",
-      AUTO_VOICE_REPLY: existing.AUTO_VOICE_REPLY || "false",
-    };
+    console.log("\n--- Personalización rápida (pulsa Enter para dejar lo recomendado) ---\n");
+
+    const curLang = existing.WHISPER_LANGUAGE !== undefined ? (existing.WHISPER_LANGUAGE || "auto") : "es";
+    const langAns = (await rl.question(`1) Idioma de tus notas de voz (es / en / auto) [${curLang}]: `)).trim();
+    const language = langAns || curLang;
+
+    const curModel = existing.WHISPER_MODEL || "small";
+    const modelAns = (await rl.question(`2) Modelo local Whisper (${WHISPER_MODELS.join(" / ")}) [${curModel}]: `))
+      .trim()
+      .toLowerCase();
+    const whisperModel = WHISPER_MODELS.includes(modelAns) ? modelAns : curModel;
+
+    const curAutoSend = existing.AUTO_SEND_VOICE === "true";
+    const voiceModeAns = await rl.question(
+      `3) Notas de voz: ¿enviar directo sin pedir confirmación? (s/n) [${curAutoSend ? "s" : "n"}]: `,
+    );
+    const autoSendVoice = parseYesNo(voiceModeAns, curAutoSend);
+
+    const curTts = existing.TTS_ENGINE || "edge";
+    const ttsAns = (await rl.question(`4) Motor de voz manos libres (edge / sapi / off) [${curTts}]: `))
+      .trim()
+      .toLowerCase();
+    const ttsEngine = ["edge", "sapi", "off"].includes(ttsAns) ? ttsAns : curTts;
+
+    let ttsVoice = existing.TTS_VOICE || VOICE_PRESETS[0].id;
+    if (ttsEngine === "edge") {
+      console.log("   Voces sugeridas:");
+      VOICE_PRESETS.forEach((v, i) => console.log(`     ${i + 1}. ${v.id} — ${v.label}`));
+      const voicePick = (await rl.question(`   Elige número (1-${VOICE_PRESETS.length}) o escribe el ID [${ttsVoice}]: `)).trim();
+      const idx = Number(voicePick);
+      if (Number.isInteger(idx) && idx >= 1 && idx <= VOICE_PRESETS.length) {
+        ttsVoice = VOICE_PRESETS[idx - 1].id;
+      } else if (voicePick) {
+        ttsVoice = voicePick;
+      }
+    }
+
+    const curAlerts = (existing.ALERTS_ENABLED ?? "true") !== "false";
+    const alertsAns = await rl.question(
+      `5) Avisos automáticos al terminar o bloquearse un agente (s/n) [${curAlerts ? "s" : "n"}]: `,
+    );
+    const alertsEnabled = parseYesNo(alertsAns, curAlerts);
+
+    const curAutoVoiceReply = existing.AUTO_VOICE_REPLY === "true";
+    const ttsAutoAns = await rl.question(
+      `6) Modo manos libres automático en cada respuesta (s/n) [${curAutoVoiceReply ? "s" : "n"}]: `,
+    );
+    const autoVoiceReply = parseYesNo(ttsAutoAns, curAutoVoiceReply);
+
+    const nextEnv = buildEnvFromAnswers(
+      {
+        token,
+        allowedUserId: allowedId,
+        language,
+        whisperModel,
+        autoSendVoice,
+        ttsEngine,
+        ttsVoice,
+        alertsEnabled,
+        autoVoiceReply,
+      },
+      existing,
+    );
 
     fs.writeFileSync(config.envPath, formatDotEnv(nextEnv), "utf8");
     console.log(`\n✅ Archivo .env guardado en ${config.envPath}`);
-    console.log("👉 Siguiente paso: inicia el bot con 'npm run daemon:start' (o reinicia Herdr para auto-arranque).");
+    console.log("👉 Siguiente paso: inicia el bot con 'npm run daemon:start' (o reinicia Herdr si instalaste el auto-arranque).");
   } finally {
     rl.close();
   }

@@ -98,7 +98,7 @@ export function loadConfig({ rootDir = REPO_ROOT, requireCredentials = true } = 
     transcribeScriptPath: path.join(rootDir, "scripts", "transcribe.py"),
     ttsScriptPath: path.join(rootDir, "scripts", "tts.py"),
     whisperModel: merged.WHISPER_MODEL || "small",
-    whisperLanguage: merged.WHISPER_LANGUAGE || "es",
+    whisperLanguage: merged.WHISPER_LANGUAGE !== undefined ? String(merged.WHISPER_LANGUAGE).trim() : "es",
     whisperDevice: merged.WHISPER_DEVICE || "cpu",
     whisperComputeType: merged.WHISPER_COMPUTE_TYPE || "int8",
     ttsEngine: (merged.TTS_ENGINE || "edge").toLowerCase(),
