@@ -1,0 +1,28 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Python virtual environment & caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Runtime state, logs, PIDs, temporary media & screenshots
+data/
+*.log
+*.pid
+*.tmp
+*.ogg
+*.mp3
+*.wav
+*.png
+*.jpg
+*.jpeg
+*.webp
+
+# OS & editor
+.DS_Store
+Thumbs.db
+node_modules/

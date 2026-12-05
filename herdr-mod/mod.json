@@ -1,0 +1,19 @@
+{
+  "place": "none",
+  "title": "Telegram Remote",
+  "overlay": {
+    "kind": "dialog",
+    "width": 620,
+    "height": 420
+  },
+  "palette": [
+    {
+      "title": "Telegram Remote (control desde el teléfono)",
+      "command": "mod.open",
+      "args": {
+        "name": "telegram-remote"
+      },
+      "words": "telegram remote movil telefono audio bot"
+    }
+  ]
+}

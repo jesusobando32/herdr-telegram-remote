@@ -1,0 +1,300 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { createBotController } from "../src/bot-controller.mjs";
+import { createStateStore } from "../src/state.mjs";
+
+function makeHarness(tmpDir, overrides = {}) {
+  const sentMessages = [];
+  const editedMessages = [];
+  const sentVoices = [];
+  const sentPhotos = [];
+  const callbackAnswers = [];
+
+  const telegram = {
+    async sendMessage(chatId, text, extra = {}) {
+      const msg = { message_id: sentMessages.length + 10, chatId, text, extra };
+      sentMessages.push(msg);
+      return msg;
+    },
+    async editMessageText(chatId, messageId, text, extra = {}) {
+      editedMessages.push({ chatId, messageId, text, extra });
+      return { message_id: messageId };
+    },
+    async answerCallbackQuery(id, opts = {}) {
+      callbackAnswers.push({ id, ...opts });
+      return true;
+    },
+    async sendChatAction() {
+      return true;
+    },
+    async sendVoice(chatId, voicePath, extra = {}) {
+      sentVoices.push({ chatId, voicePath, extra });
+      return { message_id: 900 };
+    },
+    async sendPhoto(chatId, photoPath, extra = {}) {
+      sentPhotos.push({ chatId, photoPath, extra });
+      return { message_id: 901 };
+    },
+    async downloadFile(fileId, destPath) {
+      fs.mkdirSync(path.dirname(destPath), { recursive: true });
+      fs.writeFileSync(destPath, `mock-file-${fileId}`, "utf8");
+      return destPath;
+    },
+  };
+
+  const agentCalls = {
+    sent: [],
+    interrupted: [],
+    approvals: [],
+    toggles: 0,
+  };
+
+  let mockSpaces = [
+    {
+      id: "sp-dev",
+      name: "Proyecto Desarrollo",
+      folder: "C:\\demo\\proj",
+      agents: [
+        { address: "t1", agent: "antigravity", status: "done", turn: 10, spaceId: "sp-dev" },
+        { address: "t2", agent: "codex", status: "idle", turn: 5, spaceId: "sp-dev" },
+      ],
+    },
+  ];
+  let mockCoord = { available: true, autoTick: true, awaitingApproval: [], tasksCount: 0 };
+
+  const bridge = {
+    async listSpacesAndAgents() {
+      return { ok: true, spaces: mockSpaces };
+    },
+    async readTerminal(term, lines) {
+      return { ok: true, text: `Salida reciente de ${term} (${lines} lineas)` };
+    },
+    async sendPromptToAgent(term, text) {
+      agentCalls.sent.push({ term, text });
+      return { ok: true, waited: true, tail: `Respuesta de ${term} a: ${text}` };
+    },
+    async interruptAgent(term) {
+      agentCalls.interrupted.push(term);
+      return { ok: true };
+    },
+    async captureHerdrScreenshot(outPath) {
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, "PNGDATA", "utf8");
+      return { ok: true, path: outPath };
+    },
+    async getQuotaSummary() {
+      return { ok: true, codex: { remainingPct: 63, weeklyRemainingPct: 91, planType: "plus" } };
+    },
+    async getCoordinatorInfo() {
+      return mockCoord;
+    },
+    async decideApproval(taskId, action) {
+      agentCalls.approvals.push({ taskId, action });
+      return { ok: true };
+    },
+    async toggleAutoTick() {
+      agentCalls.toggles += 1;
+      mockCoord.autoTick = !mockCoord.autoTick;
+      return { ok: true, autoTick: mockCoord.autoTick };
+    },
+    ...overrides.bridge,
+  };
+
+  const audio = {
+    async transcribeVoice({ audioPath }) {
+      return { ok: true, text: `audio transcrito desde ${path.basename(audioPath)}`, language: "es" };
+    },
+    async synthesizeVoice({ text, outputOggPath }) {
+      fs.mkdirSync(path.dirname(outputOggPath), { recursive: true });
+      fs.writeFileSync(outputOggPath, `OGG:${text}`, "utf8");
+      return { ok: true, path: outputOggPath, engine: "edge" };
+    },
+    ...overrides.audio,
+  };
+
+  const stateStore = createStateStore(path.join(tmpDir, "remote-state.json"));
+  const config = {
+    allowedUserIds: new Set([111222]),
+    dataDir: tmpDir,
+    agentWaitTimeoutSec: 120,
+    autoSendVoice: false,
+    alertsEnabled: true,
+    autoVoiceReply: false,
+  };
+
+  const controller = createBotController({ config, telegram, bridge, audio, stateStore });
+  return {
+    controller,
+    stateStore,
+    sentMessages,
+    editedMessages,
+    sentVoices,
+    sentPhotos,
+    callbackAnswers,
+    agentCalls,
+    setMockSpaces: (s) => { mockSpaces = s; },
+    setMockCoord: (c) => { mockCoord = c; },
+  };
+}
+
+test("blocks unauthorized Telegram users silently without triggering Herdr", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-tg-bot-"));
+  try {
+    const h = makeHarness(tmp);
+    const res = await h.controller.handleUpdate({
+      update_id: 1,
+      message: { message_id: 1, from: { id: 999999 }, chat: { id: 999999 }, text: "/estado" },
+    });
+    assert.equal(res.unauthorized, true);
+    assert.equal(h.sentMessages.length, 0);
+    assert.equal(h.agentCalls.sent.length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("inline target picker, direct text, voice safe mode vs auto-send, photo forwarding, brake, TTS reply, and NO Instant features", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-tg-bot-"));
+  try {
+    const h = makeHarness(tmp);
+
+    // 1. /start menu excludes ChatGPT Instant entirely
+    await h.controller.handleUpdate({
+      update_id: 1,
+      message: { message_id: 1, from: { id: 111222 }, chat: { id: 500 }, text: "/start" },
+    });
+    const startText = h.sentMessages[0].text;
+    const startKb = JSON.stringify(h.sentMessages[0].extra.reply_markup || {});
+    assert.equal(startText.toLowerCase().includes("instant"), false);
+    assert.equal(startKb.toLowerCase().includes("instant"), false);
+
+    // 2. Select space -> select Codex t2
+    await h.controller.handleUpdate({
+      update_id: 2,
+      callback_query: { id: "cb1", from: { id: 111222 }, message: { chat: { id: 500 }, message_id: 10 }, data: "sp:sp-dev" },
+    });
+    await h.controller.handleUpdate({
+      update_id: 3,
+      callback_query: { id: "cb2", from: { id: 111222 }, message: { chat: { id: 500 }, message_id: 10 }, data: "ag:sp-dev:t2" },
+    });
+    assert.equal(h.stateStore.get().activeTarget.terminal, "t2");
+
+    // 3. Direct text prompt -> dispatches to t2 and attaches [Escuchar] button
+    await h.controller.handleUpdate({
+      update_id: 4,
+      message: { message_id: 2, from: { id: 111222 }, chat: { id: 500 }, text: "Revisa el backend" },
+    });
+    assert.deepEqual(h.agentCalls.sent[0], { term: "t2", text: "Revisa el backend" });
+    const replyMsg = h.sentMessages.at(-1);
+    const speakBtn = replyMsg.extra.reply_markup.inline_keyboard.flat().find((b) => b.callback_data.startsWith("speak:"));
+    assert.ok(speakBtn);
+
+    // 4. Press [Escuchar] -> sends OGG voice reply
+    await h.controller.handleUpdate({
+      update_id: 5,
+      callback_query: { id: "cb3", from: { id: 111222 }, message: { chat: { id: 500 }, message_id: replyMsg.message_id }, data: speakBtn.callback_data },
+    });
+    assert.equal(h.sentVoices.length, 1);
+    assert.ok(h.sentVoices[0].voicePath.endsWith(".ogg"));
+
+    // 5. Voice note in SAFE mode (autoSendVoice=false) asks confirmation before sending
+    await h.controller.handleUpdate({
+      update_id: 6,
+      message: { message_id: 3, from: { id: 111222 }, chat: { id: 500 }, voice: { file_id: "voice_abc", duration: 4 } },
+    });
+    assert.equal(h.agentCalls.sent.length, 1);
+    const voicePromptMsg = h.sentMessages.at(-1);
+    const sendBtn = voicePromptMsg.extra.reply_markup.inline_keyboard.flat().find((b) => b.callback_data.startsWith("voice:send:"));
+    assert.ok(sendBtn);
+    await h.controller.handleUpdate({
+      update_id: 7,
+      callback_query: { id: "cb4", from: { id: 111222 }, message: { chat: { id: 500 }, message_id: voicePromptMsg.message_id }, data: sendBtn.callback_data },
+    });
+    assert.equal(h.agentCalls.sent.length, 2);
+    assert.match(h.agentCalls.sent[1].text, /audio transcrito/);
+
+    // 6. Toggle Auto-audio ON -> next voice note dispatches directly
+    await h.controller.handleUpdate({
+      update_id: 8,
+      callback_query: { id: "cb5", from: { id: 111222 }, message: { chat: { id: 500 }, message_id: 10 }, data: "toggle:voice" },
+    });
+    assert.equal(h.stateStore.get().autoSendVoice, true);
+    await h.controller.handleUpdate({
+      update_id: 9,
+      message: { message_id: 4, from: { id: 111222 }, chat: { id: 500 }, voice: { file_id: "voice_auto", duration: 3 } },
+    });
+    assert.equal(h.agentCalls.sent.length, 3);
+
+    // 7. Photo forwarded with local saved attachment path
+    await h.controller.handleUpdate({
+      update_id: 10,
+      message: {
+        message_id: 5,
+        from: { id: 111222 },
+        chat: { id: 500 },
+        caption: "Mira este error de UI",
+        photo: [{ file_id: "ph_small", width: 90 }, { file_id: "ph_big", width: 1280 }],
+      },
+    });
+    assert.equal(h.agentCalls.sent.length, 4);
+    assert.match(h.agentCalls.sent[3].text, /Mira este error de UI/);
+    assert.match(h.agentCalls.sent[3].text, /attachments/);
+
+    // 8. Emergency brake: interrupt t2 + toggle auto-tick
+    await h.controller.handleUpdate({
+      update_id: 11,
+      callback_query: { id: "cb6", from: { id: 111222 }, message: { chat: { id: 500 }, message_id: 10 }, data: "brake:interrupt:t2" },
+    });
+    await h.controller.handleUpdate({
+      update_id: 12,
+      callback_query: { id: "cb7", from: { id: 111222 }, message: { chat: { id: 500 }, message_id: 10 }, data: "brake:autotick" },
+    });
+    assert.deepEqual(h.agentCalls.interrupted, ["t2"]);
+    assert.equal(h.agentCalls.toggles, 1);
+
+    // 9. Proactive alerts: working -> done, plus awaiting_approval buttons
+    h.stateStore.update({ ownerChatId: 500 });
+    h.setMockSpaces([
+      {
+        id: "sp-dev",
+        name: "Proyecto Desarrollo",
+        folder: "C:\\demo\\proj",
+        agents: [{ address: "t1", agent: "antigravity", status: "working", turn: 11, spaceId: "sp-dev" }],
+      },
+    ]);
+    await h.controller.pollAlertsOnce(); // baseline: t1 is working
+    const beforeAlerts = h.sentMessages.length;
+
+    h.setMockSpaces([
+      {
+        id: "sp-dev",
+        name: "Proyecto Desarrollo",
+        folder: "C:\\demo\\proj",
+        agents: [{ address: "t1", agent: "antigravity", status: "done", turn: 12, spaceId: "sp-dev" }],
+      },
+    ]);
+    h.setMockCoord({
+      available: true,
+      autoTick: false,
+      awaitingApproval: [{ id: "t-push-1", title: "git push origin main", blockedReason: "Requiere confirmación", spaceId: "sp-dev" }],
+      tasksCount: 1,
+    });
+    await h.controller.pollAlertsOnce();
+    const alertMsgs = h.sentMessages.slice(beforeAlerts);
+    assert.equal(alertMsgs.length, 2);
+    assert.match(alertMsgs[0].text, /terminó/i);
+    assert.match(alertMsgs[1].text, /t-push-1/);
+    const approveBtn = alertMsgs[1].extra.reply_markup.inline_keyboard.flat().find((b) => b.callback_data === "coord:approve:t-push-1");
+    assert.ok(approveBtn);
+    await h.controller.handleUpdate({
+      update_id: 13,
+      callback_query: { id: "cb8", from: { id: 111222 }, message: { chat: { id: 500 }, message_id: alertMsgs[1].message_id }, data: "coord:approve:t-push-1" },
+    });
+    assert.deepEqual(h.agentCalls.approvals, [{ taskId: "t-push-1", action: "approve" }]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
