@@ -28,7 +28,7 @@ function trimBottomChrome(lines) {
   // Trim trailing Codex timer / shortcut / empty lines
   while (end > 0) {
     const t = lines[end - 1].trim();
-    if (!t || /^Worked for \d+/i.test(t) || /^\?\s*for shortcuts\b/i.test(t) || /^esc to interrupt\b/i.test(t)) {
+    if (!t || /^\?\s*for shortcuts\b/i.test(t) || /^esc to interrupt\b/i.test(t)) {
       end -= 1;
       continue;
     }
@@ -147,7 +147,10 @@ function reflowParagraphs(lines) {
  * stripping previous turns, thought/tool traces, prompts, and TUI chrome.
  */
 export function extractLatestAgentReply(rawScreen, { agent = null } = {}) {
-  const clean = redactSecrets(rawScreen);
+  const clean = redactSecrets(rawScreen)
+    .split("\n")
+    .filter((line) => !/^(?:[•●◦✻✦*\-]\s*)?Worked for\s+\d/i.test(line.trim()))
+    .join("\n");
   if (!clean.trim()) return "";
 
   let lines = trimBottomChrome(clean.split("\n"));

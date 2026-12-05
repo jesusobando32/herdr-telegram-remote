@@ -40,6 +40,7 @@ async function main() {
   const bridge = createHerdrBridge({
     hcBin: config.hcBin,
     herdrAppBin: config.herdrAppBin,
+    herdrAppHome: config.herdrAppHome,
     codexSessionsDir: config.codexSessionsDir,
     coordinatorCliPath: config.coordinatorCliPath,
     coordinatorStatePath: config.coordinatorStatePath,

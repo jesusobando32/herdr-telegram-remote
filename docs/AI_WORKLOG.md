@@ -75,3 +75,7 @@ Si cambias de computadora o reinstalas el sistema:
 - **v1.0.0:** Lanzamiento inicial completo (bot Telegram táctil, Whisper local, Edge-TTS/Windows SAPI, fotos, capturas Herdr, avisos proactivos, freno de emergencia, mod de Herdr y pruebas unitarias + smoke tests reales).
 - **v1.1.0:** Entrevista de personalización en `npm run setup`, soporte universal `--autostart` para usuarios con Herdr estándar, protocolo `AGENT_INSTALL.md` + `AGENTS.md`/`CLAUDE.md` y registro de trabajo/recuperación en `.agents/MEMORY.md` + `docs/AI_WORKLOG.md`.
 - **v1.2.0:** Extractor de última respuesta limpia (`src/reply-extractor.mjs`) con soporte para Antigravity, Codex y Claude Code (`❯`/`⏺`), deduplicación de alertas por turno, detección genérica de agentes en `hc ls`, y arranque persistente en Windows mediante WMI `Win32_Process.Create` (`scripts/daemon.mjs`).
+
+## Usage en Telegram
+
+`/usage` consulta el mismo lector local que el panel Usage de Herdr y usa `agy usage --json` para Antigravity, con el dato manual como respaldo. Requiere el lector del layout Usage de Herdr (`mods/usage/read-quota.mjs`) con soporte para `--account` en el equipo que ejecuta el bot.

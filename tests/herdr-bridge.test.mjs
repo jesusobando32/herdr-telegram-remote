@@ -88,6 +88,7 @@ test("sendPromptToAgent strips HC env vars, dismisses Codex overlay, handles 'do
 test("interruptAgent sends ctrl+c and getQuotaSummary parses real Codex rollout JSONL", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-tg-quota-"));
   try {
+    const nowSeconds = Math.floor(Date.now() / 1000);
     const dayDir = path.join(tmpDir, "2026", "12", "04");
     fs.mkdirSync(dayDir, { recursive: true });
     const rolloutFile = path.join(dayDir, "rollout-2026-12-04T22-00-00-test.jsonl");
@@ -102,8 +103,8 @@ test("interruptAgent sends ctrl+c and getQuotaSummary parses real Codex rollout 
             rate_limits: {
               limit_id: "codex",
               plan_type: "plus",
-              primary: { used_percent: 37, window_minutes: 300, resets_at: 1796446324 },
-              secondary: { used_percent: 9, window_minutes: 10080, resets_at: 1796923383 },
+              primary: { used_percent: 37, window_minutes: 300, resets_at: nowSeconds + 5 * 60 * 60 },
+              secondary: { used_percent: 9, window_minutes: 10080, resets_at: nowSeconds + 7 * 24 * 60 * 60 },
             },
           },
         }),

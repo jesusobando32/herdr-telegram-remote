@@ -29,3 +29,7 @@ Control remoto privado por **Telegram** para **Herdr** (Antigravity, Codex y otr
 
 ## Recuperación en otra computadora
 Ver la guía paso a paso y el historial de decisiones en `docs/AI_WORKLOG.md` y `AGENT_INSTALL.md`. Ningún secreto o archivo local de estado vive en Git: tras clonar, basta con ejecutar `install:audio`, `install:herdr` y `setup`.
+
+## Usage en Telegram
+
+`/usage` consulta el mismo lector local que el panel Usage de Herdr y usa `agy usage --json` para Antigravity, con el dato manual como respaldo. Requiere el lector del layout Usage de Herdr (`mods/usage/read-quota.mjs`) con soporte para `--account` en el equipo que ejecuta el bot.

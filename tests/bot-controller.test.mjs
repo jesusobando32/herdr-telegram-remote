@@ -70,7 +70,7 @@ function makeHarness(tmpDir, overrides = {}) {
       return { ok: true, spaces: mockSpaces };
     },
     async readTerminal(term, lines) {
-      return { ok: true, text: `Salida reciente de ${term} (${lines} lineas)` };
+      return { ok: true, text: `• Worked for 18s at 2:30 AM\n\nSalida reciente de ${term} (${lines} lineas)` };
     },
     async sendPromptToAgent(term, text) {
       agentCalls.sent.push({ term, text });
@@ -151,6 +151,111 @@ test("blocks unauthorized Telegram users silently without triggering Herdr", asy
     assert.equal(res.unauthorized, true);
     assert.equal(h.sentMessages.length, 0);
     assert.equal(h.agentCalls.sent.length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("notifies once when a turn starts and finishes between alert checks", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-tg-quick-turn-"));
+  try {
+    const h = makeHarness(tmp);
+    const agent = { address: "t2", agent: "codex", status: "idle", turn: 12 };
+    h.stateStore.update({ ownerChatId: 500 });
+    h.setMockSpaces([{ id: "sp-dev", name: "Burdamix", agents: [agent] }]);
+    await h.controller.pollAlertsOnce();
+    assert.equal(h.sentMessages.length, 0);
+
+    agent.turn += 1;
+    await h.controller.pollAlertsOnce();
+    await h.controller.pollAlertsOnce();
+
+    assert.equal(h.sentMessages.length, 1);
+    assert.match(h.sentMessages[0].text, /Codex|codex/);
+    assert.match(h.sentMessages[0].text, /terminó/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("alerts when Codex or Antigravity needs attention after reaching quota", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-tg-attention-"));
+  try {
+    const h = makeHarness(tmp, {
+      bridge: {
+        async readTerminal(terminal) {
+          return { ok: true, text: terminal === "t1"
+            ? "⚠ Individual quota reached. Please upgrade your subscription to increase your limits."
+            : "■ You’ve hit your usage limit. Upgrade to Pro." };
+        },
+      },
+    });
+    const agents = [
+      { address: "t1", agent: "antigravity", status: "working", turn: 11 },
+      { address: "t2", agent: "codex", status: "working", turn: 12 },
+    ];
+    h.stateStore.update({ ownerChatId: 500 });
+    h.setMockSpaces([{ id: "sp-dev", name: "Burdamix", agents }]);
+    await h.controller.pollAlertsOnce();
+
+    agents[0].status = "error";
+    agents[1].status = "idle";
+    await h.controller.pollAlertsOnce();
+    await h.controller.pollAlertsOnce();
+
+    assert.equal(h.sentMessages.length, 2);
+    for (const { text } of h.sentMessages) {
+      assert.match(text, /Necesita tu atención/);
+      assert.match(text, /cuota agotada/i);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("handles /usage locally while an agent is selected", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-tg-usage-"));
+  try {
+    const h = makeHarness(tmp, {
+      bridge: {
+        async getPanelUsage() {
+          return {
+            codex: { planType: "plus", primary: { remainingPct: 41, resetsAt: new Date(Date.now() + 179 * 60000 + 30000).toISOString() }, secondary: { remainingPct: 82, resetsAt: new Date(Date.now() + 130 * 3600000 - 30000).toISOString() } },
+            agyGroups: [{
+              name: "Claude & GPT",
+              windows: { primary: { remainingPct: 0 }, secondary: { disabled: true } },
+            }, {
+              name: "Gemini Models",
+              windows: { primary: { remainingPct: 56 }, secondary: { remainingPct: 1 } },
+            }],
+          };
+        },
+      },
+    });
+    const target = { terminal: "t1", agent: "antigravity", spaceName: "Proyecto Desarrollo" };
+    h.stateStore.update({ activeTarget: target });
+    await h.controller.handleUpdate({
+      update_id: 1,
+      message: { message_id: 1, from: { id: 111222 }, chat: { id: 500 }, text: "/usage" },
+    });
+    assert.match(h.sentMessages.at(-1).text, /Codex .*plus/);
+    assert.match(h.sentMessages.at(-1).text, /<b>5 horas<\/b> <code>█{4}░{6}<\/code> <b>41%<\/b> restante\nReinicio en <b>3 h<\/b>/);
+    assert.match(h.sentMessages.at(-1).text, /<b>82%<\/b> restante\nReinicio en <b>5 días y 10 h<\/b>/);
+    assert.match(h.sentMessages.at(-1).text, /Claude &amp; GPT/);
+    assert.match(h.sentMessages.at(-1).text, /<code>░{10}<\/code> <b>0%<\/b> restante/);
+    assert.match(h.sentMessages.at(-1).text, /Deshabilitada/);
+    assert.deepEqual(h.agentCalls.sent, []);
+    assert.deepEqual(h.stateStore.get().activeTarget, target);
+    await h.controller.handleUpdate({
+      update_id: 2,
+      callback_query: { id: "cb-status", from: { id: 111222 }, message: { chat: { id: 500 }, message_id: 10 }, data: "status" },
+    });
+    const status = h.editedMessages.at(-1).text;
+    assert.match(status, /Codex<\/b>: 41% libre \(5 h\) .* 82% libre \(semana\)/);
+    assert.match(status, /Antigravity · Gemini<\/b>: 56% libre \(5 h\) .* 1% libre \(semana\)/);
+    assert.doesNotMatch(status, /Claude &amp; GPT|Reinicio en/);
+    assert.match(status, /Proyecto Desarrollo/);
+
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -285,7 +390,17 @@ test("inline target picker, direct text, voice safe mode vs auto-send, photo for
     await h.controller.pollAlertsOnce();
     const alertMsgs = h.sentMessages.slice(beforeAlerts);
     assert.equal(alertMsgs.length, 2);
-    assert.match(alertMsgs[0].text, /terminó/i);
+    assert.equal(alertMsgs[0].text, "🔔 <b>Proyecto Desarrollo · antigravity</b> terminó.\n\nSalida reciente de t1 (180 lineas)");
+    const completionButtons = alertMsgs[0].extra.reply_markup.inline_keyboard.flat();
+    assert.deepEqual(completionButtons.map((button) => button.callback_data.split(":")[0]), [
+      "more", "speak", "menu",
+    ]);
+    await h.controller.handleUpdate({
+      update_id: 14,
+      callback_query: { id: "cb-more", from: { id: 111222 }, message: { chat: { id: 500 }, message_id: alertMsgs[0].message_id }, data: completionButtons[0].callback_data },
+    });
+    assert.equal(h.sentMessages.length, beforeAlerts + 3);
+    assert.match(h.sentMessages.at(-1).text, /Salida reciente de t1/);
     assert.match(alertMsgs[1].text, /t-push-1/);
     const approveBtn = alertMsgs[1].extra.reply_markup.inline_keyboard.flat().find((b) => b.callback_data === "coord:approve:t-push-1");
     assert.ok(approveBtn);

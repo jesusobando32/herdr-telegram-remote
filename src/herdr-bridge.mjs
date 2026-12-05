@@ -167,6 +167,7 @@ function extractQuotaFromRollout(filePath) {
 export function createHerdrBridge({
   hcBin = "hc",
   herdrAppBin = "herdr-app",
+  herdrAppHome = process.env.HERDR_APP_HOME || path.join(os.homedir(), ".config", "herdr-app"),
   codexSessionsDir = path.join(os.homedir(), ".codex", "sessions"),
   coordinatorCliPath = null,
   coordinatorStatePath = null,
@@ -350,6 +351,19 @@ export function createHerdrBridge({
         path: outputPath,
         error: res.ok && exists ? null : (res.stderr || res.stdout || "No se pudo capturar la ventana de Herdr."),
       };
+    },
+
+    async getPanelUsage() {
+      const script = path.join(herdrAppHome, "mods", "usage", "read-quota.mjs");
+      try {
+        const result = await execFn(process.execPath, [script, "--account"], {
+          timeoutMs: 20000,
+          env: buildCleanEnv(),
+        });
+        return result.ok ? JSON.parse(result.stdout) : null;
+      } catch {
+        return null;
+      }
     },
 
     async getQuotaSummary() {

@@ -130,20 +130,33 @@ export function createBotController({
     }
   }
 
-  async function sendAgentResponse(chatId, { header, replyText = "", rawTail = "", bodyText = "", terminal, agent, forceVoice = false }) {
+  async function sendAgentResponse(chatId, { header, replyText = "", rawTail = "", bodyText = "", terminal, agent, forceVoice = false, completionNotice = false, status = null }) {
     const rawSource = rawTail || bodyText || "";
     const extracted =
       typeof replyText === "string" && replyText.trim()
         ? redactSecrets(replyText.trim())
         : extractLatestAgentReply(rawSource, { agent });
     const cleanReply = extracted || redactSecrets(rawSource).trim() || "(sin respuesta visible en pantalla)";
+    const quotaExhausted = /^(?:[■⚠]️?\s*)?(?:You['’]ve hit your usage limit\b|Individual quota reached\b)/im.test(extracted || "");
+    if (quotaExhausted || status === "error" || status === "blocked") {
+      const heading = header.match(/<b>.*?<\/b>/)?.[0] ?? `<b>${escapeHtml(agent || terminal)}</b>`;
+      const reason = quotaExhausted ? "Cuota agotada. Consulta /usage."
+        : status === "blocked" ? "El agente quedó bloqueado." : "El agente se detuvo con un error.";
+      header = `🔴 ${heading} · <b>Necesita tu atención.</b>\n${reason}`;
+      completionNotice = true;
+    }
     const cleanRaw = redactSecrets(rawSource || cleanReply);
 
-    const preview =
-      cleanReply.length <= 3200
-        ? cleanReply
-        : `${cleanReply.slice(0, 3000).trimEnd()}\n\n… (pulsa 'Ver completo' para leer todo)`;
-    const full = `${header}\n\n${escapeHtml(preview)}`;
+    let preview = cleanReply;
+    if (completionNotice) {
+      const firstLine = Array.from((extracted || "").trim().split(/\r?\n/, 1)[0].trim());
+      preview = firstLine.length > 140
+        ? `${firstLine.slice(0, 139).join("").trimEnd()}…`
+        : firstLine.join("");
+    } else if (cleanReply.length > 3200) {
+      preview = `${cleanReply.slice(0, 3000).trimEnd()}\n\n… (pulsa 'Ver completo' para leer todo)`;
+    }
+    const full = preview ? `${header}\n\n${escapeHtml(preview)}` : header;
     const replyId = rememberReply({ text: cleanReply, rawTail: cleanRaw, terminal, agent });
 
     const kb = {
@@ -153,8 +166,10 @@ export function createBotController({
           { text: "🔊 Escuchar", callback_data: `speak:${replyId}` },
         ],
         [
-          { text: "🖥️ Terminal cruda", callback_data: `raw:${replyId}` },
-          { text: "🛑 Interrumpir", callback_data: `brake:interrupt:${terminal}` },
+          ...(!completionNotice ? [
+            { text: "🖥️ Terminal cruda", callback_data: `raw:${replyId}` },
+            { text: "🛑 Interrumpir", callback_data: `brake:interrupt:${terminal}` },
+          ] : []),
           { text: "📋 Menú", callback_data: "menu" },
         ],
       ],
@@ -220,22 +235,84 @@ export function createBotController({
     }
   }
 
+  async function showUsage(chatId) {
+    const usage = await bridge.getPanelUsage();
+    if (!usage) {
+      await telegram.sendMessage(chatId, "No pude leer el panel Usage de Herdr.");
+      return;
+    }
+
+    const now = Date.now();
+    const row = (label, quota) => {
+      const heading = `<b>${label}</b>`;
+      if (quota?.disabled) return `${heading} · Deshabilitada`;
+      const resetMs = Date.parse(quota?.resetsAt) - now;
+      if (quota?.expired || resetMs <= 0) return `${heading} · Ventana vencida`;
+      if (!Number.isFinite(quota?.remainingPct)) return `${heading} · Sin dato`;
+
+      const percent = quota.remainingPct;
+      const filled = Math.min(10, Math.max(0, Math.round(percent / 10)));
+      const bar = "█".repeat(filled) + "░".repeat(10 - filled);
+      const usageLine = `${heading} <code>${bar}</code> <b>${percent}%</b> restante`;
+      if (!Number.isFinite(resetMs)) return usageLine;
+
+      const minutes = Math.ceil(resetMs / 60000);
+      const hours = Math.floor(minutes / 60);
+      const remainder = minutes % 60;
+      const days = Math.floor(hours / 24);
+      const remainingHours = hours % 24;
+      const duration = days
+        ? [`${days} ${days === 1 ? "día" : "días"}`, remainingHours && `${remainingHours} h`].filter(Boolean).join(" y ")
+        : [hours && `${hours} h`, remainder && `${remainder} min`].filter(Boolean).join(" ");
+      return `${usageLine}\nReinicio en <b>${duration}</b>`;
+    };
+    const codex = usage.codex;
+    const sections = [
+      "<b>Usage de Herdr</b>",
+      [
+        `<b>Codex${codex?.planType ? ` · ${escapeHtml(codex.planType)}` : ""}</b>`,
+        row("5 horas", codex?.primary),
+        row("7 días", codex?.secondary),
+      ].join("\n"),
+      "<b>Antigravity</b>",
+    ];
+    for (const group of usage.agyGroups ?? []) {
+      sections.push([
+        `<b>${escapeHtml(group.name)}</b>`,
+        row("5 horas", group.windows.primary),
+        row("7 días", group.windows.secondary),
+      ].join("\n"));
+    }
+    if (!usage.agyGroups?.length) {
+      const manual = usage.antigravity;
+      sections.push(manual?.source === "manual" ? [
+        "Dato manual",
+        row("Principal", manual.primary),
+        row("Semanal", manual.secondary),
+      ].join("\n") : "Sin dato de cuota");
+    }
+    await telegram.sendMessage(chatId, sections.join("\n\n"), { parse_mode: "HTML" });
+  }
+
   async function showStatusAndQuota(chatId, messageId = null) {
-    const [ls, quota, coord] = await Promise.all([
+    const [ls, usage, coord] = await Promise.all([
       bridge.listSpacesAndAgents(),
-      bridge.getQuotaSummary(),
+      bridge.getPanelUsage(),
       bridge.getCoordinatorInfo(),
     ]);
     const lines = ["<b>📊 Estado de Herdr y Cuotas</b>", ""];
-
-    if (quota?.codex) {
-      lines.push(
-        `⚡ <b>Codex (${escapeHtml(quota.codex.planType || "plus")}):</b> ${quota.codex.remainingPct}% libre (5h)` +
-          (quota.codex.weeklyRemainingPct !== null ? ` · ${quota.codex.weeklyRemainingPct}% semanal` : ""),
-      );
-    } else {
-      lines.push("⚡ <b>Codex:</b> sin telemetría local reciente");
-    }
+    const now = Date.now();
+    const remaining = (quota) => {
+      if (quota?.disabled) return "deshabilitada";
+      if (quota?.expired || Date.parse(quota?.resetsAt) <= now) return "sin dato";
+      return Number.isFinite(quota?.remainingPct) ? `${quota.remainingPct}% libre` : "sin dato";
+    };
+    const summary = (quota) => `${remaining(quota?.primary)} (5 h) · ${remaining(quota?.secondary)} (semana)`;
+    const gemini = usage?.agyGroups?.find(({ name }) => /\bgemini\b/i.test(name));
+    lines.push(
+      `⚡ <b>Codex</b>: ${summary(usage?.codex)}`,
+      `<b>Antigravity · Gemini</b>: ${summary(gemini?.windows)}`,
+    );
     if (coord?.available) {
       lines.push(`🧭 <b>Auto-tick coordinador:</b> ${coord.autoTick ? "ON" : "OFF"} · pendientes aprobación: ${coord.awaitingApproval.length}`);
     }
@@ -395,6 +472,7 @@ export function createBotController({
       rawTail: res.tail,
       terminal,
       agent: res.agent || agent,
+      status: res.finalStatus,
     });
   }
 
@@ -702,6 +780,10 @@ export function createBotController({
       await showSpacesPicker(chatId);
       return { handled: true };
     }
+    if (/^\/usage(?:@[a-z0-9_]+)?$/.test(cmd)) {
+      await showUsage(chatId);
+      return { handled: true };
+    }
     if (cmd === "/estado") {
       await showStatusAndQuota(chatId);
       return { handled: true };
@@ -756,7 +838,8 @@ export function createBotController({
           "<b>Comandos rápidos:</b>",
           "/menu — Abre botones táctiles",
           "/espacios — Cambia de proyecto y agente",
-          "/estado — Estado de agentes y cuota Codex",
+          "/estado — Estado de agentes y cuotas de Codex y Gemini",
+          "/usage — Cuotas del panel Usage de Herdr",
           "/ver — Lee la última salida del agente actual",
           "/foto — Captura actual de Herdr",
           "/voz — Alterna auto-envío de notas de voz",
@@ -798,35 +881,21 @@ export function createBotController({
             spaceName: sp.name,
             agent: ag.agent,
           };
-          if (old && old.status === "working" && (ag.status === "done" || ag.status === "idle")) {
-            if (handledTurns.get(ag.address) === ag.turn) {
-              continue;
-            }
-            handledTurns.set(ag.address, ag.turn);
-            const readRes = await bridge.readTerminal(ag.address, 180);
-            await sendAgentResponse(st.ownerChatId, {
-              header: `🔔 <b>${escapeHtml(sp.name)} → ${escapeHtml(ag.agent)}</b> (<code>${escapeHtml(ag.address)}</code>) terminó:`,
-              rawTail: readRes.ok ? readRes.text : "",
-              terminal: ag.address,
-              agent: ag.agent,
-            });
-          } else if (old && old.status !== "blocked" && ag.status === "blocked") {
-            await telegram.sendMessage(
-              st.ownerChatId,
-              `🔴 <b>${escapeHtml(sp.name)} → ${escapeHtml(ag.agent)}</b> (<code>${escapeHtml(ag.address)}</code>) quedó bloqueado.`,
-              {
-                parse_mode: "HTML",
-                reply_markup: {
-                  inline_keyboard: [
-                    [
-                      { text: "👁️ Ver salida", callback_data: `read:${ag.address}` },
-                      { text: "🛑 Freno de emergencia", callback_data: "brake" },
-                    ],
-                  ],
-                },
-              },
-            );
-          }
+          const newTurn = Number.isInteger(old?.turn) && ag.turn > old.turn;
+          const stopped = ["done", "idle"].includes(ag.status) && (old?.status === "working" || newTurn);
+          const needsAttention = ["error", "blocked"].includes(ag.status) && old?.status !== ag.status;
+          if (!(stopped || needsAttention) || handledTurns.get(ag.address) === ag.turn) continue;
+
+          const readRes = await bridge.readTerminal(ag.address, 180);
+          await sendAgentResponse(st.ownerChatId, {
+            header: `🔔 <b>${escapeHtml(sp.name)} · ${escapeHtml(ag.agent)}</b> terminó.`,
+            completionNotice: true,
+            rawTail: readRes.ok ? readRes.text : "",
+            terminal: ag.address,
+            agent: ag.agent,
+            status: ag.status,
+          });
+          handledTurns.set(ag.address, ag.turn);
         }
       }
       stateStore.update({ lastAgentStates: nextMap });
