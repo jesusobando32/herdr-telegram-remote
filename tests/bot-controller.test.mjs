@@ -298,3 +298,115 @@ test("inline target picker, direct text, voice safe mode vs auto-send, photo for
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("deduplicates direct reply vs proactive alert for the same turn and speaks only clean latest reply", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-tg-dedup-"));
+  const spokenTexts = [];
+  const rawScreen = [
+    "────────────────────────────────────────────────────────────",
+    "> Turno viejo de hace horas",
+    "",
+    "  Texto antiguo del historial.",
+    "────────────────────────────────────────────────────────────",
+    "> Hola",
+    "",
+    "○ Thought for 1.2s",
+    "",
+    "  ¡Hola, Jesús! ¿En qué trabajamos?",
+    "",
+    "────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────",
+    "? for shortcuts                auto · Orchestrator · Gemini 4 Neon · high",
+  ].join("\n");
+
+  try {
+    let releaseWait;
+    const waitGate = new Promise((r) => {
+      releaseWait = r;
+    });
+
+    const h = makeHarness(tmp, {
+      bridge: {
+        async sendPromptToAgent(_term, _text) {
+          // Simulate agent working while pollAlertsOnce ticks in parallel
+          h.setMockSpaces([
+            {
+              id: "sp-dev",
+              name: "Proyecto Desarrollo",
+              folder: "C:\\demo\\proj",
+              agents: [{ address: "t1", agent: "antigravity", status: "working", turn: 95, spaceId: "sp-dev" }],
+            },
+          ]);
+          await waitGate;
+          h.setMockSpaces([
+            {
+              id: "sp-dev",
+              name: "Proyecto Desarrollo",
+              folder: "C:\\demo\\proj",
+              agents: [{ address: "t1", agent: "antigravity", status: "done", turn: 96, spaceId: "sp-dev" }],
+            },
+          ]);
+          return {
+            ok: true,
+            waited: true,
+            waitOk: true,
+            tail: rawScreen,
+            finalTurn: 96,
+            finalStatus: "done",
+            agent: "antigravity",
+          };
+        },
+        async readTerminal() {
+          return { ok: true, text: rawScreen };
+        },
+      },
+      audio: {
+        async synthesizeVoice({ text, outputOggPath }) {
+          spokenTexts.push(text);
+          fs.mkdirSync(path.dirname(outputOggPath), { recursive: true });
+          fs.writeFileSync(outputOggPath, "OGG", "utf8");
+          return { ok: true, path: outputOggPath, engine: "edge" };
+        },
+      },
+    });
+
+    h.stateStore.update({
+      ownerChatId: 500,
+      activeTarget: { spaceId: "sp-dev", spaceName: "Proyecto Desarrollo", terminal: "t1", agent: "antigravity" },
+      lastAgentStates: { t1: { status: "done", turn: 95, spaceId: "sp-dev", spaceName: "Proyecto Desarrollo", agent: "antigravity" } },
+    });
+
+    const sendPromise = h.controller.handleUpdate({
+      update_id: 20,
+      message: { message_id: 20, from: { id: 111222 }, chat: { id: 500 }, text: "Hola" },
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    // Parallel alert tick during execution must not disrupt or duplicate
+    await h.controller.pollAlertsOnce();
+    releaseWait();
+    await sendPromise;
+
+    const afterDirectCount = h.sentMessages.length;
+    // Alert tick right after turn 96 finishes must NOT send a duplicate "terminó" message
+    await h.controller.pollAlertsOnce();
+    assert.equal(h.sentMessages.length, afterDirectCount);
+
+    const directReply = h.sentMessages.at(-1);
+    assert.match(directReply.text, /¡Hola, Jesús! ¿En qué trabajamos\?/);
+    assert.equal(directReply.text.includes("Texto antiguo"), false);
+    assert.equal(directReply.text.includes("for shortcuts"), false);
+    assert.equal(directReply.text.includes("Gemini 4"), false);
+
+    // Clicking [🔊 Escuchar] must synthesize only the clean reply
+    const speakBtn = directReply.extra.reply_markup.inline_keyboard.flat().find((b) => b.callback_data.startsWith("speak:"));
+    await h.controller.handleUpdate({
+      update_id: 21,
+      callback_query: { id: "cb-spk", from: { id: 111222 }, message: { chat: { id: 500 }, message_id: directReply.message_id }, data: speakBtn.callback_data },
+    });
+    assert.equal(spokenTexts.length, 1);
+    assert.equal(spokenTexts[0], "¡Hola, Jesús! ¿En qué trabajamos?");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

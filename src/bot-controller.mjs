@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { escapeHtml, redactSecrets, splitTelegramMessage } from "./redactor.mjs";
+import { extractLatestAgentReply } from "./reply-extractor.mjs";
 
 function statusIcon(status) {
   if (status === "working") return "🟢";
@@ -26,6 +27,8 @@ export function createBotController({
 }) {
   const pendingVoices = new Map();
   const replyCache = new Map();
+  const inFlightTerminals = new Set();
+  const handledTurns = new Map();
   let seq = 0;
 
   function nextId(prefix) {
@@ -127,19 +130,30 @@ export function createBotController({
     }
   }
 
-  async function sendAgentResponse(chatId, { header, bodyText, terminal, agent, forceVoice = false }) {
-    const clean = redactSecrets(bodyText || "");
-    const tail = clipTail(clean, 2800);
-    const full = `${header}\n\n<pre>${escapeHtml(tail)}</pre>`;
-    const replyId = rememberReply({ text: clean, terminal, agent });
+  async function sendAgentResponse(chatId, { header, replyText = "", rawTail = "", bodyText = "", terminal, agent, forceVoice = false }) {
+    const rawSource = rawTail || bodyText || "";
+    const extracted =
+      typeof replyText === "string" && replyText.trim()
+        ? redactSecrets(replyText.trim())
+        : extractLatestAgentReply(rawSource, { agent });
+    const cleanReply = extracted || redactSecrets(rawSource).trim() || "(sin respuesta visible en pantalla)";
+    const cleanRaw = redactSecrets(rawSource || cleanReply);
+
+    const preview =
+      cleanReply.length <= 3200
+        ? cleanReply
+        : `${cleanReply.slice(0, 3000).trimEnd()}\n\n… (pulsa 'Ver completo' para leer todo)`;
+    const full = `${header}\n\n${escapeHtml(preview)}`;
+    const replyId = rememberReply({ text: cleanReply, rawTail: cleanRaw, terminal, agent });
 
     const kb = {
       inline_keyboard: [
         [
-          { text: "👁️ Ver más", callback_data: `more:${replyId}` },
+          { text: "📄 Ver completo", callback_data: `more:${replyId}` },
           { text: "🔊 Escuchar", callback_data: `speak:${replyId}` },
         ],
         [
+          { text: "🖥️ Terminal cruda", callback_data: `raw:${replyId}` },
           { text: "🛑 Interrumpir", callback_data: `brake:interrupt:${terminal}` },
           { text: "📋 Menú", callback_data: "menu" },
         ],
@@ -148,7 +162,7 @@ export function createBotController({
 
     await telegram.sendMessage(chatId, full, { parse_mode: "HTML", reply_markup: kb });
     if (forceVoice || stateStore.get().autoVoiceReply) {
-      await sendVoiceSummary(chatId, clean);
+      await sendVoiceSummary(chatId, cleanReply);
     }
   }
 
@@ -308,17 +322,47 @@ export function createBotController({
       return;
     }
 
-    const { terminal, agent, spaceName } = st.activeTarget;
+    const { terminal, agent, spaceName, spaceId } = st.activeTarget;
     await telegram.sendMessage(chatId, `📤 Enviando a <b>${escapeHtml(spaceName)} → ${escapeHtml(agent)}</b> (<code>${escapeHtml(terminal)}</code>)...`, {
       parse_mode: "HTML",
     });
     await telegram.sendChatAction(chatId, "typing");
 
-    const res = await bridge.sendPromptToAgent(terminal, promptText, {
-      wait: true,
-      timeoutSec: config.agentWaitTimeoutSec,
-      readLines: 70,
-    });
+    inFlightTerminals.add(terminal);
+    let res;
+    try {
+      res = await bridge.sendPromptToAgent(terminal, promptText, {
+        wait: true,
+        timeoutSec: config.agentWaitTimeoutSec,
+        readLines: 180,
+      });
+
+      if (res.ok) {
+        const resolvedTurn =
+          typeof res.finalTurn === "number"
+            ? res.finalTurn
+            : (typeof res.sendData?.turn === "number" ? res.sendData.turn + 1 : null);
+        if (resolvedTurn !== null) {
+          handledTurns.set(terminal, resolvedTurn);
+        }
+        stateStore.update((cur) => ({
+          ...cur,
+          lastAgentStates: {
+            ...(cur.lastAgentStates || {}),
+            [terminal]: {
+              ...(cur.lastAgentStates?.[terminal] || {}),
+              status: res.finalStatus || "idle",
+              turn: resolvedTurn ?? cur.lastAgentStates?.[terminal]?.turn ?? 0,
+              spaceId,
+              spaceName,
+              agent: res.agent || agent,
+            },
+          },
+        }));
+      }
+    } finally {
+      inFlightTerminals.delete(terminal);
+    }
 
     if (!res.ok) {
       if (res.skippedBusy) {
@@ -345,11 +389,12 @@ export function createBotController({
 
     await sendAgentResponse(chatId, {
       header: res.waitOk
-        ? `✅ <b>${escapeHtml(spaceName)} → ${escapeHtml(agent)}</b> respondió:`
-        : `⏱️ Sigue en curso en <b>${escapeHtml(spaceName)} → ${escapeHtml(agent)}</b> (avance parcial):`,
-      bodyText: res.tail,
+        ? `✅ <b>${escapeHtml(spaceName)} → ${escapeHtml(agent)}</b>:`
+        : `⏱️ Avance en <b>${escapeHtml(spaceName)} → ${escapeHtml(agent)}</b>:`,
+      replyText: res.reply,
+      rawTail: res.tail,
       terminal,
-      agent,
+      agent: res.agent || agent,
     });
   }
 
@@ -492,16 +537,18 @@ export function createBotController({
 
     if (data.startsWith("read:")) {
       const terminal = data.slice(5);
-      const res = await bridge.readTerminal(terminal, 90);
+      const res = await bridge.readTerminal(terminal, 180);
       if (!res.ok) {
         await telegram.sendMessage(chatId, `⚠️ ${res.error}`);
         return { handled: true };
       }
+      const stNow = stateStore.get();
+      const agent = stNow.lastAgentStates?.[terminal]?.agent || stNow.activeTarget?.agent || null;
       await sendAgentResponse(chatId, {
         header: `👁️ <b>Última salida de ${escapeHtml(terminal)}:</b>`,
-        bodyText: res.text,
+        rawTail: res.text,
         terminal,
-        agent: stateStore.get().activeTarget?.agent || terminal,
+        agent,
       });
       return { handled: true };
     }
@@ -513,6 +560,19 @@ export function createBotController({
         return { handled: true };
       }
       const chunks = splitTelegramMessage(entry.text, 3400);
+      for (const ch of chunks) {
+        await telegram.sendMessage(chatId, escapeHtml(ch), { parse_mode: "HTML" });
+      }
+      return { handled: true };
+    }
+
+    if (data.startsWith("raw:")) {
+      const entry = replyCache.get(data.slice(4));
+      if (!entry?.rawTail) {
+        await telegram.sendMessage(chatId, "Ese fragmento expiró. Usa 'Ver salida' para leer la terminal actual.");
+        return { handled: true };
+      }
+      const chunks = splitTelegramMessage(entry.rawTail, 3400);
       for (const ch of chunks) {
         await telegram.sendMessage(chatId, `<pre>${escapeHtml(ch)}</pre>`, { parse_mode: "HTML" });
       }
@@ -655,10 +715,10 @@ export function createBotController({
         await showSpacesPicker(chatId);
         return { handled: true };
       }
-      const res = await bridge.readTerminal(st.activeTarget.terminal, 90);
+      const res = await bridge.readTerminal(st.activeTarget.terminal, 180);
       await sendAgentResponse(chatId, {
         header: `👁️ <b>Salida actual de ${escapeHtml(targetLabel(st.activeTarget))}:</b>`,
-        bodyText: res.ok ? res.text : res.error,
+        rawTail: res.ok ? res.text : res.error,
         terminal: st.activeTarget.terminal,
         agent: st.activeTarget.agent,
       });
@@ -726,6 +786,11 @@ export function createBotController({
 
       for (const sp of ls.spaces) {
         for (const ag of sp.agents) {
+          const old = prev[ag.address];
+          if (inFlightTerminals.has(ag.address)) {
+            if (old) nextMap[ag.address] = old;
+            continue;
+          }
           nextMap[ag.address] = {
             status: ag.status,
             turn: ag.turn,
@@ -733,12 +798,15 @@ export function createBotController({
             spaceName: sp.name,
             agent: ag.agent,
           };
-          const old = prev[ag.address];
           if (old && old.status === "working" && (ag.status === "done" || ag.status === "idle")) {
-            const readRes = await bridge.readTerminal(ag.address, 45);
+            if (handledTurns.get(ag.address) === ag.turn) {
+              continue;
+            }
+            handledTurns.set(ag.address, ag.turn);
+            const readRes = await bridge.readTerminal(ag.address, 180);
             await sendAgentResponse(st.ownerChatId, {
               header: `🔔 <b>${escapeHtml(sp.name)} → ${escapeHtml(ag.agent)}</b> (<code>${escapeHtml(ag.address)}</code>) terminó:`,
-              bodyText: readRes.ok ? readRes.text : "",
+              rawTail: readRes.ok ? readRes.text : "",
               terminal: ag.address,
               agent: ag.agent,
             });

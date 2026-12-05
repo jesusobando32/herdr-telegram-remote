@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { redactSecrets } from "./redactor.mjs";
+import { extractLatestAgentReply } from "./reply-extractor.mjs";
 
 const VALID_TERMINAL_RE = /^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,127}$/;
 const VALID_TASK_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,95}$/;
@@ -242,7 +243,7 @@ export function createHerdrBridge({
       return { ok: true, text: redactSecrets(res.data.text), error: null };
     },
 
-    async sendPromptToAgent(terminal, text, { wait = true, timeoutSec = 240, readLines = 60 } = {}) {
+    async sendPromptToAgent(terminal, text, { wait = true, timeoutSec = 240, readLines = 180 } = {}) {
       const t = validateTerminal(terminal);
       const payload = normalizeSingleLineMessage(text);
       if (!payload) return { ok: false, error: "El mensaje está vacío." };
@@ -294,12 +295,25 @@ export function createHerdrBridge({
 
       const safeTimeout = Math.max(10, Number(timeoutSec) || 240);
       const waitRes = await hc(["wait", t, "--timeout", String(safeTimeout), "--json"], (safeTimeout + 15) * 1000);
+      const postWaitGet = await hc(["get", t, "--json"]);
+      const finalTurn = postWaitGet.ok && typeof postWaitGet.data?.turn === "number"
+        ? postWaitGet.data.turn
+        : (typeof waitRes.data?.turn === "number" ? waitRes.data.turn : null);
+      const finalStatus = postWaitGet.ok
+        ? (postWaitGet.data?.status?.state ?? null)
+        : (waitRes.data?.status ?? null);
       const readRes = await this.readTerminal(t, readLines);
+      const rawTail = readRes.ok ? readRes.text : "";
+      const reply = rawTail ? extractLatestAgentReply(rawTail, { agent }) : "";
       return {
         ok: true,
         waited: true,
         waitOk: waitRes.ok,
-        tail: readRes.ok ? readRes.text : "",
+        tail: rawTail,
+        reply,
+        finalTurn,
+        finalStatus,
+        agent,
         sendData: sendRes.data,
         error: null,
       };
