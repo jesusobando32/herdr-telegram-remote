@@ -85,7 +85,7 @@ test("sendPromptToAgent strips HC env vars, dismisses Codex overlay, handles 'do
   }
 });
 
-test("interruptAgent sends ctrl+c and getQuotaSummary parses real Codex rollout JSONL", async () => {
+test("interruptAgent sends ctrl+c and reads Codex rollout and Antigravity CLI quotas without the Herdr panel", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-tg-quota-"));
   try {
     const nowSeconds = Math.floor(Date.now() / 1000);
@@ -115,6 +115,12 @@ test("interruptAgent sends ctrl+c and getQuotaSummary parses real Codex rollout 
     const calls = [];
     const execFn = async (bin, args) => {
       calls.push([bin, ...args]);
+      if (bin === "agy") {
+        return { ok: true, stdout: JSON.stringify({
+          status: "SUCCESS",
+          response: "Gemini Models\tFive Hour Limit Remaining\t56%\nGemini Models\tWeekly Limit Remaining\t1%",
+        }) };
+      }
       return { ok: true, code: 0, stdout: "{}", stderr: "", data: {} };
     };
     const bridge = createHerdrBridge({ execFn, codexSessionsDir: tmpDir });
@@ -123,11 +129,14 @@ test("interruptAgent sends ctrl+c and getQuotaSummary parses real Codex rollout 
     assert.equal(brk.ok, true);
     assert.deepEqual(calls[0], ["hc", "keys", "t2", "ctrl+c"]);
 
-    const quota = await bridge.getQuotaSummary();
-    assert.equal(quota.ok, true);
-    assert.equal(quota.codex.remainingPct, 63);
-    assert.equal(quota.codex.weeklyRemainingPct, 91);
+    const quota = await bridge.getUsageSummary();
+    assert.deepEqual(calls[1], ["agy", "usage", "--json"]);
+    assert.equal(quota.codex.primary.remainingPct, 63);
+    assert.equal(quota.codex.secondary.remainingPct, 91);
     assert.equal(quota.codex.planType, "plus");
+    assert.equal(quota.agyGroups[0].name, "Gemini Models");
+    assert.equal(quota.agyGroups[0].windows.primary.remainingPct, 56);
+    assert.equal(quota.agyGroups[0].windows.secondary.remainingPct, 1);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

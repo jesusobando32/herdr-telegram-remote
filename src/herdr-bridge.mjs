@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { parseAntigravityUsage } from "./antigravity-usage.mjs";
 import { redactSecrets } from "./redactor.mjs";
 import { extractLatestAgentReply } from "./reply-extractor.mjs";
 
@@ -156,18 +157,51 @@ function extractQuotaFromRollout(filePath) {
     } catch {
       continue;
     }
-    const rl = obj?.type === "event_msg" && obj?.payload?.type === "token_count" ? obj.payload.rate_limits : null;
-    if (!rl || !rl.primary) continue;
-    if (rl.limit_id === "codex") return rl;
-    if (!fallback) fallback = rl;
+    const limits = obj?.payload?.rate_limits ?? obj?.rate_limits;
+    if (!limits?.primary && !limits?.secondary) continue;
+    const record = { limits, timestamp: obj.timestamp };
+    if (limits.limit_id === "codex") return record;
+    if (!fallback) fallback = record;
   }
   return fallback;
+}
+
+function codexWindow(window, now) {
+  if (!Number.isFinite(window?.used_percent)) return null;
+  const reset = new Date(Number(window.resets_at) * 1000);
+  const resetsAt = window.resets_at && Number.isFinite(reset.getTime()) ? reset.toISOString() : null;
+  const expired = resetsAt !== null && reset.getTime() <= now;
+  return {
+    remainingPct: expired ? null : Math.max(0, Math.min(100, Math.round(100 - window.used_percent))),
+    resetsAt,
+    expired,
+  };
+}
+
+function readCodexUsage(sessionsDir, now) {
+  let latest = null;
+  let latestTimestamp = -Infinity;
+  for (const file of findRolloutFiles(sessionsDir).slice(0, 12)) {
+    try {
+      const record = extractQuotaFromRollout(file);
+      if (!record) continue;
+      const timestamp = Date.parse(record.timestamp ?? "") || fs.statSync(file).mtimeMs;
+      const primary = codexWindow(record.limits.primary, now);
+      const secondary = codexWindow(record.limits.secondary, now);
+      if ((primary || secondary) && timestamp > latestTimestamp) {
+        latest = { planType: record.limits.plan_type ?? null, primary, secondary };
+        latestTimestamp = timestamp;
+      }
+    } catch {
+      // A session can be rotated or removed while it is being read.
+    }
+  }
+  return latest;
 }
 
 export function createHerdrBridge({
   hcBin = "hc",
   herdrAppBin = "herdr-app",
-  herdrAppHome = process.env.HERDR_APP_HOME || path.join(os.homedir(), ".config", "herdr-app"),
   codexSessionsDir = path.join(os.homedir(), ".codex", "sessions"),
   coordinatorCliPath = null,
   coordinatorStatePath = null,
@@ -353,41 +387,27 @@ export function createHerdrBridge({
       };
     },
 
-    async getPanelUsage() {
-      const script = path.join(herdrAppHome, "mods", "usage", "read-quota.mjs");
+    async getUsageSummary() {
+      const now = Date.now();
+      const codex = readCodexUsage(codexSessionsDir, now);
+      let agyGroups = null;
       try {
-        const result = await execFn(process.execPath, [script, "--account"], {
-          timeoutMs: 20000,
-          env: buildCleanEnv(),
-        });
-        return result.ok ? JSON.parse(result.stdout) : null;
+        const result = await execFn("agy", ["usage", "--json"], { timeoutMs: 15000, env: buildCleanEnv() });
+        if (result.ok) agyGroups = parseAntigravityUsage(result.stdout);
       } catch {
-        return null;
+        // Codex usage remains available if Antigravity cannot be queried.
       }
-    },
 
-    async getQuotaSummary() {
-      const files = findRolloutFiles(codexSessionsDir);
-      for (const f of files.slice(0, 8)) {
-        const rl = extractQuotaFromRollout(f);
-        if (!rl) continue;
-        const resetsAtMs = rl.primary?.resets_at ? Number(rl.primary.resets_at) * 1000 : null;
-        if (resetsAtMs && resetsAtMs <= Date.now()) continue;
-        const used = Number(rl.primary?.used_percent ?? 0);
-        const weeklyUsed = Number(rl.secondary?.used_percent ?? 0);
-        return {
-          ok: true,
-          codex: {
-            remainingPct: Math.max(0, Math.min(100, 100 - used)),
-            usedPercent: used,
-            weeklyRemainingPct: rl.secondary ? Math.max(0, Math.min(100, 100 - weeklyUsed)) : null,
-            resetsAt: resetsAtMs ? new Date(resetsAtMs).toISOString() : null,
-            planType: rl.plan_type || null,
-            sourceFile: f,
-          },
-        };
-      }
-      return { ok: true, codex: null };
+      const manual = readJsonSafe(coordinatorStatePath)?.quota?.manual?.antigravity;
+      const updatedAt = Date.parse(manual?.updatedAt);
+      const resetsAt = Date.parse(manual?.resetsAt);
+      const manualWindow = (value) => Number.isFinite(value)
+        ? { remainingPct: Math.max(0, Math.min(100, Math.round(value))), resetsAt: manual.resetsAt ?? null }
+        : null;
+      const antigravity = !agyGroups && manual && !(now - updatedAt > 86400000) && !(resetsAt <= now)
+        ? { source: "manual", primary: manualWindow(manual.primaryRemainingPct), secondary: manualWindow(manual.weeklyRemainingPct) }
+        : null;
+      return { codex, agyGroups, antigravity };
     },
 
     async getCoordinatorInfo() {

@@ -236,9 +236,9 @@ export function createBotController({
   }
 
   async function showUsage(chatId) {
-    const usage = await bridge.getPanelUsage();
+    const usage = await bridge.getUsageSummary();
     if (!usage) {
-      await telegram.sendMessage(chatId, "No pude leer el panel Usage de Herdr.");
+      await telegram.sendMessage(chatId, "No pude consultar las cuotas.");
       return;
     }
 
@@ -297,7 +297,7 @@ export function createBotController({
   async function showStatusAndQuota(chatId, messageId = null) {
     const [ls, usage, coord] = await Promise.all([
       bridge.listSpacesAndAgents(),
-      bridge.getPanelUsage(),
+      bridge.getUsageSummary(),
       bridge.getCoordinatorInfo(),
     ]);
     const lines = ["<b>📊 Estado de Herdr y Cuotas</b>", ""];
@@ -839,7 +839,7 @@ export function createBotController({
           "/menu — Abre botones táctiles",
           "/espacios — Cambia de proyecto y agente",
           "/estado — Estado de agentes y cuotas de Codex y Gemini",
-          "/usage — Cuotas del panel Usage de Herdr",
+          "/usage — Cuotas de Codex y Antigravity",
           "/ver — Lee la última salida del agente actual",
           "/foto — Captura actual de Herdr",
           "/voz — Alterna auto-envío de notas de voz",

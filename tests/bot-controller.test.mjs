@@ -85,8 +85,8 @@ function makeHarness(tmpDir, overrides = {}) {
       fs.writeFileSync(outPath, "PNGDATA", "utf8");
       return { ok: true, path: outPath };
     },
-    async getQuotaSummary() {
-      return { ok: true, codex: { remainingPct: 63, weeklyRemainingPct: 91, planType: "plus" } };
+    async getUsageSummary() {
+      return { codex: null, agyGroups: null, antigravity: null };
     },
     async getCoordinatorInfo() {
       return mockCoord;
@@ -218,7 +218,7 @@ test("handles /usage locally while an agent is selected", async () => {
   try {
     const h = makeHarness(tmp, {
       bridge: {
-        async getPanelUsage() {
+        async getUsageSummary() {
           return {
             codex: { planType: "plus", primary: { remainingPct: 41, resetsAt: new Date(Date.now() + 179 * 60000 + 30000).toISOString() }, secondary: { remainingPct: 82, resetsAt: new Date(Date.now() + 130 * 3600000 - 30000).toISOString() } },
             agyGroups: [{

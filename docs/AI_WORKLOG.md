@@ -78,4 +78,4 @@ Si cambias de computadora o reinstalas el sistema:
 
 ## Usage en Telegram
 
-`/usage` consulta el mismo lector local que el panel Usage de Herdr y usa `agy usage --json` para Antigravity, con el dato manual como respaldo. Requiere el lector del layout Usage de Herdr (`mods/usage/read-quota.mjs`) con soporte para `--account` en el equipo que ejecuta el bot.
+`/usage` y Estado y cuotas leen los registros locales de Codex y ejecutan `agy usage --json` directamente. El dato manual del coordinador es opcional. No requieren el panel Usage de Herdr.
