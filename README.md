@@ -2,13 +2,13 @@
 
 Control remoto privado en Telegram para **Herdr** (Antigravity, Codex y demás agentes), pensado para usarlo desde el teléfono en la calle sin abrir puertos ni túneles públicos.
 
-## Instalación en 1 minuto con tu IA (recomendado para amigos)
+## Instalación guiada con IA (recomendado)
 
-Si alguien clona este repo y no tiene configurado Herdr igual que tú, **no necesita configurar todo a mano**. Basta con clonar el proyecto, abrir su agente (**Antigravity**, **Codex** o **Claude Code**) en esta carpeta y decirle:
+Puedes instalar y adaptar este bot a tu entorno de Herdr sin configurarlo todo a mano. Clona el proyecto, abre tu agente (**Antigravity**, **Codex** o **Claude Code**) en esta carpeta y dile:
 
 > **"Lee `AGENT_INSTALL.md`, revisa mi PC, hazme las preguntas de personalización y déjamelo instalado."**
 
-La IA diagnosticará su equipo, le preguntará qué idioma/voz/alertas y tipo de arranque prefiere, instalará las dependencias y solo le pedirá correr `npm run setup` localmente para conectar su token privado de `@BotFather`.
+La IA diagnosticará tu equipo, te preguntará qué idioma, modelo de voz, alertas y tipo de arranque prefieres, instalará las dependencias y te indicará cuándo ejecutar `npm run setup` localmente para vincular tu token privado de `@BotFather`.
 
 ---
 
