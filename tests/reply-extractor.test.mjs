@@ -95,3 +95,46 @@ test("falls back safely when no turn markers are present", () => {
   assert.match(reply, /Salida simple de terminal/);
   assert.equal(reply.includes("AAH_secret_value_12345678901234"), false);
 });
+
+test("extracts only the latest Claude Code reply, stripping prior turns and TUI chrome", () => {
+  const raw = [
+    "────────────────────────────────────────────────────────────",
+    "❯ viejo prompt",
+    "",
+    "⏺ Respuesta vieja de hace rato.",
+    "────────────────────────────────────────────────────────────",
+    "❯ Hola",
+    "",
+    "⏺ ¡Hola! ¿En qué te ayudo hoy?",
+    "",
+    "────────────────────────────────────────────────────────────",
+    "❯ ",
+    "────────────────────────────────────────────────────────────",
+    "  ⏵⏵ accept edits on (shift+tab to cycle) · ? for shortcuts",
+  ].join("\n");
+
+  const reply = extractLatestAgentReply(raw, { agent: "claude" });
+  assert.equal(reply, "¡Hola! ¿En qué te ayudo hoy?");
+});
+
+test("strips Claude Code tool calls and tree outputs while keeping final response", () => {
+  const raw = [
+    "❯ Corrige el bug en app.ts",
+    "",
+    "⏺ Read(src/app.ts)",
+    "  ⎿  Read 42 lines",
+    "",
+    "⏺ Bash(npm test)",
+    "  ⎿  5 passed",
+    "",
+    "⏺ Listo, corregí el bug en src/app.ts y pasaron las 5 pruebas.",
+    "",
+    "────────────────────────────────────────────────────────────",
+    '❯ Try "refactor utils.ts"',
+    "────────────────────────────────────────────────────────────",
+    "  bypass permissions on (shift+tab to cycle)",
+  ].join("\n");
+
+  const reply = extractLatestAgentReply(raw, { agent: "claude" });
+  assert.equal(reply, "Listo, corregí el bug en src/app.ts y pasaron las 5 pruebas.");
+});

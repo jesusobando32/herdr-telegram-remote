@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { loadConfig } from "./config.mjs";
 import { createStateStore } from "./state.mjs";
@@ -6,8 +7,21 @@ import { createHerdrBridge } from "./herdr-bridge.mjs";
 import * as audio from "./audio.mjs";
 import { createBotController } from "./bot-controller.mjs";
 
+const logFileIdx = process.argv.indexOf("--log-file");
+const LOG_FILE = logFileIdx >= 0 && process.argv[logFileIdx + 1] ? process.argv[logFileIdx + 1] : null;
+if (LOG_FILE) {
+  fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
+}
+
 function log(msg) {
-  process.stdout.write(`[${new Date().toISOString()}] ${msg}\n`);
+  const line = `[${new Date().toISOString()}] ${msg}\n`;
+  if (LOG_FILE) {
+    try {
+      fs.appendFileSync(LOG_FILE, line, "utf8");
+    } catch {}
+  } else {
+    process.stdout.write(line);
+  }
 }
 
 function sleep(ms) {
@@ -76,6 +90,12 @@ async function main() {
 }
 
 main().catch((err) => {
-  process.stderr.write(`Error fatal: ${err?.message ?? err}\n`);
+  const msg = `Error fatal: ${err?.message ?? err}\n`;
+  if (LOG_FILE) {
+    try {
+      fs.appendFileSync(LOG_FILE, `[${new Date().toISOString()}] ${msg}`, "utf8");
+    } catch {}
+  }
+  process.stderr.write(msg);
   process.exit(1);
 });

@@ -131,3 +131,54 @@ test("interruptAgent sends ctrl+c and getQuotaSummary parses real Codex rollout 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("listSpacesAndAgents detects claude-code/claude.exe and active non-shell agents while ignoring plain shells", async () => {
+  const execFn = async (bin, args) => {
+    if (bin === "hc" && args[0] === "ls") {
+      return {
+        ok: true,
+        code: 0,
+        stdout: "",
+        stderr: "",
+        data: {
+          terminals: [
+            { address: "t1", agent: "claude.exe", state: "live", status: "idle", turn: 4, where: "MiApp / 1" },
+            { address: "t2", agent: "opencode.exe", state: "live", status: "working", turn: 2, where: "MiApp / 2" },
+            { address: "t3", agent: "powershell.exe", state: "live", turn: 1, where: "MiApp / 3" },
+          ],
+        },
+      };
+    }
+    if (bin === "hc" && args[0] === "get") {
+      return {
+        ok: true,
+        code: 0,
+        stdout: "",
+        stderr: "",
+        data: { address: args[1], labels: { "herdr.space": "sp-app" } },
+      };
+    }
+    if (bin === "herdr-app") {
+      return {
+        ok: true,
+        code: 0,
+        stdout: "",
+        stderr: "",
+        data: { spaces: [{ id: "sp-app", name: "MiApp", folder: "C:\\MiApp", active: true }] },
+      };
+    }
+    return { ok: false, code: 1, stdout: "", stderr: "unexpected", data: null };
+  };
+
+  const bridge = createHerdrBridge({ execFn, confirmDelayMs: 5 });
+  const res = await bridge.listSpacesAndAgents();
+  assert.equal(res.ok, true);
+  assert.equal(res.spaces.length, 1);
+  assert.deepEqual(
+    res.spaces[0].agents.map((a) => ({ address: a.address, agent: a.agent })),
+    [
+      { address: "t1", agent: "claude" },
+      { address: "t2", agent: "opencode" },
+    ],
+  );
+});

@@ -30,13 +30,29 @@ export function isDismissibleCodexOverlay(screenText) {
   return /\besc\s+(?:back|to\s+close|to\s+dismiss)\b/i.test(tail);
 }
 
-function normalizeAgentName(raw) {
+const PURE_SHELLS = new Set([
+  "powershell",
+  "powershell.exe",
+  "pwsh",
+  "pwsh.exe",
+  "cmd",
+  "cmd.exe",
+  "bash",
+  "bash.exe",
+  "zsh",
+  "sh",
+  "fish",
+]);
+
+function normalizeAgentName(raw, hasStatus = false) {
   const s = String(raw ?? "").trim().toLowerCase();
   if (!s) return null;
-  if (s === "antigravity" || s === "agy" || s === "agy.exe") return "antigravity";
-  if (s === "codex" || s === "codex.exe") return "codex";
-  if (s === "claude" || s === "claude-code") return "claude";
-  if (s === "opencode" || s === "pi") return s;
+  const base = s.replace(/\.exe$/i, "");
+  if (base === "antigravity" || base === "agy") return "antigravity";
+  if (base === "codex") return "codex";
+  if (base === "claude" || base === "claude-code" || base === "claude code") return "claude";
+  if (base === "opencode" || base === "pi" || base === "gemini") return base;
+  if (hasStatus && !PURE_SHELLS.has(s) && !PURE_SHELLS.has(base)) return base;
   return null;
 }
 
@@ -194,7 +210,7 @@ export function createHerdrBridge({
 
       for (const term of lsRes.data.terminals) {
         if (term.state !== "live") continue;
-        const agent = normalizeAgentName(term.agent || term.status?.app);
+        const agent = normalizeAgentName(term.agent || term.status?.app, Boolean(term.status));
         if (!agent) continue;
 
         let spId = term.labels?.["herdr.space"] || null;

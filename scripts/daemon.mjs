@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { loadConfig } from "../src/config.mjs";
@@ -44,6 +44,37 @@ function isConfigured() {
   return Boolean(config.token && config.allowedUserIds.size > 0);
 }
 
+function trySpawnWindowsWmi(nodeBin, entryScript, targetLog, cwd) {
+  if (process.platform !== "win32") return null;
+  const psScript = [
+    '$startup = ([wmiclass]"Win32_ProcessStartup").CreateInstance()',
+    "$startup.ShowWindow = 0",
+    '$cmd = "`"$env:HTR_NODE`" `"$env:HTR_SCRIPT`" --log-file `"$env:HTR_LOG`""',
+    '$res = ([wmiclass]"Win32_Process").Create($cmd, $env:HTR_CWD, $startup)',
+    "if ($res.ReturnValue -ne 0) { exit $res.ReturnValue }",
+    "Write-Output $res.ProcessId",
+  ].join("; ");
+
+  try {
+    const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psScript], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 10000,
+      env: {
+        ...process.env,
+        HTR_NODE: nodeBin,
+        HTR_SCRIPT: entryScript,
+        HTR_LOG: targetLog,
+        HTR_CWD: cwd,
+      },
+    });
+    const pid = Number(String(out || "").trim());
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
 function startDaemon() {
   if (!isConfigured()) {
     console.log(JSON.stringify({ ok: false, running: false, configured: false, error: "Falta configurar .env (ejecuta npm run setup)." }));
@@ -57,17 +88,24 @@ function startDaemon() {
   }
 
   fs.mkdirSync(config.dataDir, { recursive: true });
-  const outFd = fs.openSync(logFile, "a");
-  const child = spawn(process.execPath, [path.join(config.rootDir, "src", "index.mjs")], {
-    cwd: config.rootDir,
-    detached: true,
-    windowsHide: true,
-    stdio: ["ignore", outFd, outFd],
-  });
-  child.unref();
-  fs.closeSync(outFd);
-  writePid(child.pid);
-  console.log(JSON.stringify({ ok: true, running: true, configured: true, pid: child.pid, logFile }));
+  const entryScript = path.join(config.rootDir, "src", "index.mjs");
+  let pid = trySpawnWindowsWmi(process.execPath, entryScript, logFile, config.rootDir);
+
+  if (!pid) {
+    const outFd = fs.openSync(logFile, "a");
+    const child = spawn(process.execPath, [entryScript], {
+      cwd: config.rootDir,
+      detached: true,
+      windowsHide: true,
+      stdio: ["ignore", outFd, outFd],
+    });
+    child.unref();
+    fs.closeSync(outFd);
+    pid = child.pid;
+  }
+
+  writePid(pid);
+  console.log(JSON.stringify({ ok: true, running: true, configured: true, pid, logFile }));
 }
 
 function ensureDaemon() {

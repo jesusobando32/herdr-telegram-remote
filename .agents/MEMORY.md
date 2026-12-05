@@ -16,9 +16,9 @@ Control remoto privado por **Telegram** para **Herdr** (Antigravity, Codex y otr
 - `src/audio.mjs` + `scripts/transcribe.py` + `scripts/tts.py` + `scripts/sapi-tts.ps1`:
   - Transcripción local gratuita con `faster-whisper` (`cpu`, `int8`), decodificando vía `ffmpeg` a PCM s16le 16kHz mono para evitar incompatibilidades con versiones nuevas de `PyAV`.
   - Síntesis manos libres con `edge-tts` → `.ogg` Opus y respaldo automático offline con Windows SAPI (`System.Speech`).
-- `src/bot-controller.mjs` + `src/state.mjs`: menú inline táctil, flujo de texto, audio seguro/directo, fotos locales en `data/attachments/`, freno de emergencia (`Ctrl+C` + auto-tick), manos libres y monitor proactivo (`pollAlertsOnce`).
+- `src/bot-controller.mjs` + `src/reply-extractor.mjs` + `src/state.mjs`: menú inline táctil, flujo de texto, audio seguro/directo, extracción del último turno limpio (Antigravity `>`, Codex `›`, Claude Code `❯`/`⏺`), deduplicación de alertas por turno, fotos locales en `data/attachments/`, freno de emergencia (`Ctrl+C` + auto-tick), manos libres y monitor proactivo (`pollAlertsOnce`).
 - `scripts/setup.mjs` + `src/setup-helpers.mjs`: asistente interactivo con `@BotFather`, autodetección de `user_id` y entrevista de personalización.
-- `scripts/daemon.mjs` + `scripts/install-herdr.mjs` + `herdr-mod/`: ejecución desacoplada silenciosa y vinculación con Herdr (soporta tanto `mods/session-memory` como `--autostart` universal en Windows).
+- `scripts/daemon.mjs` + `scripts/install-herdr.mjs` + `herdr-mod/`: ejecución desacoplada silenciosa (WMI `Win32_Process.Create` en Windows para sobrevivir al cierre del shell padre) y vinculación con Herdr (soporta tanto `mods/session-memory` como `--autostart`).
 
 ## Comandos principales
 - `npm test` — Ejecuta la suite `node --test tests/*.test.mjs`.
